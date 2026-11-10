@@ -67,8 +67,10 @@ fi
 
 echo "5/5 Rasmlar va hujjatlar..."
 if [ -f "$TMP/media.tgz" ]; then
-  docker compose run --rm --no-deps -T --entrypoint sh -v "$TMP":/in backend \
-    -c 'mkdir -p /app/media && tar xzf /in/media.tgz -C /app/media && echo "    fayllar: $(find /app/media -type f | wc -l)"'
+  # root: the temp dir is root-only; the files are then handed to the app user (nnp)
+  docker compose run --rm --no-deps -T --user root --entrypoint sh -v "$TMP":/in:ro backend \
+    -c 'mkdir -p /app/media && tar xzf /in/media.tgz -C /app/media && chown -R nnp:nnp /app/media \
+        && echo "    fayllar: $(find /app/media -type f | wc -l)"'
 else
   echo "    arxivda media yo'q"
 fi
