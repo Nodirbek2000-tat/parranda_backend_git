@@ -1,12 +1,15 @@
 # NNP — serverga joylash (Docker + nginx + avtomatik SSL)
 
-Uch qism — uch alohida compose loyiha. Har birining fayllari o'z papkasida:
+Domen: **samarqandyoshlari.uz**. Domen faqat `.env` da yoziladi (`DOMAIN`, `ALLOWED_HOSTS`,
+`CSRF_TRUSTED_ORIGINS`, botda `WEBAPP_URL`) — kodda hech qayerda yo'q.
+
+Uch qism — uch alohida compose loyiha, hammasi bitta `/opt/nnp` papkasida:
 
 | Papka | Compose nomi | Nima bor |
 |---|---|---|
-| `parranda_backend` | `nnp-backend` | Postgres, Django (gunicorn), rejali ishlar, kunlik backup, **nginx (80/443)**, certbot |
-| `parranda_next` | `nnp-frontend` | Next.js Web App |
-| `parranda_bot` | `nnp-bot` | aiogram bot |
+| `parranda_backend_git` | `nnp-backend` | Postgres, Django (gunicorn), rejali ishlar, kunlik backup, **nginx (80/443)**, certbot |
+| `parranda_next_git` | `nnp-frontend` | Next.js Web App |
+| `parranda_bot_git` | `nnp-bot` | aiogram bot |
 
 ```
 Internet ──► nginx (80/443) ──► /api/, /admin/  ──► backend (Django) ──► db (Postgres)
@@ -16,107 +19,123 @@ Internet ──► nginx (80/443) ──► /api/, /admin/  ──► backend (D
                                        bot ──────────────┘ (ichki tarmoq: http://backend:8000/api)
 ```
 
-- Faqat nginx port ochadi (80, 443). Qolganlari `nnp_net` ichki tarmog'ida.
-- Nomlar `imkon` loyihasidan farq qiladi (`nnp-*`, `nnp_net`, alohida volume'lar) — ma'lumotlar aralashmaydi.
-- Lekin 80/443 portini ikkalasi ham ishlatadi: **bir vaqtda faqat bittasi ishlaydi.**
+Faqat nginx port ochadi (80, 443). Hamma nom `nnp-*` / `nnp_net` — serverdagi boshqa loyihalar bilan aralashmaydi.
 
 ---
 
-## 1. imkon loyihasini vaqtincha to'xtatish
+## A. Eski serverdan yangi serverga ko'chirish (baza bilan)
+
+### 0. DNS
+
+Domen panelida **A yozuvlari**: `samarqandyoshlari.uz` va `www.samarqandyoshlari.uz` → YANGI server IP.
+Tekshirish (bir necha daqiqadan bir necha soatgacha): `ping samarqandyoshlari.uz`.
+
+### 1. Eski serverda — hammasini bitta arxivga yig'ish
 
 ```bash
-docker ps --format '{{.Names}}'          # qaysi konteynerlar ishlayotganini ko'rish
-cd <imkon_bot papkasi>     && docker compose down
-cd <imkon_next papkasi>    && docker compose down
-cd <imkon backend papkasi> && docker compose down
+cd /opt/nnp/parranda_backend_git && git pull
+bash scripts/export-for-move.sh
+scp /root/nnp-move.tgz root@YANGI_SERVER_IP:/root/
 ```
 
-**`-v` YOZMANG** — `down -v` imkon bazasini o'chiradi. `down` o'zi konteynerlarni to'xtatadi, ma'lumot volume'larda qoladi.
+Skript bazani (pg_dump), rasmlar/hujjatlarni va uchala `.env` ni arxivlaydi. Eski serverda hech narsa
+o'chmaydi — baza `nnp-backend_pgdata` volume'ida joyida qoladi.
 
-## 2. Fayllarni serverga yuborish
-
-Windows'da (venv, node_modules, local baza va `.env` larsiz):
-
-```powershell
-cd E:\Haydar_bobo
-tar -czf nnp.tar.gz --exclude=venv --exclude=node_modules --exclude=.next --exclude=".next-*" --exclude=db.sqlite3 --exclude=.env --exclude=media --exclude=backups --exclude=__pycache__ --exclude=demo_credentials.txt --exclude=test_accounts.txt parranda_backend parranda_next parranda_bot
-scp nnp.tar.gz root@SERVER_IP:/opt/
-```
-
-Serverda:
+### 2. Yangi serverda — Docker va kod
 
 ```bash
-mkdir -p /opt/nnp && tar -xzf /opt/nnp.tar.gz -C /opt/nnp && cd /opt/nnp
+curl -fsSL https://get.docker.com | sh
+mkdir -p /opt/nnp && cd /opt/nnp
+git clone https://github.com/Nodirbek2000-tat/parranda_backend_git.git
+git clone https://github.com/Nodirbek2000-tat/parranda_next_git.git
+git clone https://github.com/Nodirbek2000-tat/parranda_bot_git.git
 ```
 
-## 3. Backend (birinchi)
+### 3. Yangi serverda — arxivdan tiklash va domenni almashtirish
 
 ```bash
-cd /opt/nnp/parranda_backend
+cd /opt/nnp/parranda_backend_git
+bash scripts/import-on-new-server.sh /root/nnp-move.tgz samarqandyoshlari.uz
+```
+
+Skript `.env` larni joyiga qo'yadi va domenni almashtiradi, backend image'ni quradi, bazani tiklaydi
+(faqat bo'sh bazaga) va rasmlarni qaytaradi.
+
+### 4. SSL va ishga tushirish (tartib: backend → frontend → bot)
+
+```bash
+cd /opt/nnp/parranda_backend_git && ./init-ssl.sh && docker compose up -d
+cd /opt/nnp/parranda_next_git    && docker compose build && docker compose up -d
+cd /opt/nnp/parranda_bot_git     && docker compose build && docker compose up -d
+```
+
+`init-ssl.sh` faqat DNS yangi serverga qaragandan keyin ishlaydi (Let's Encrypt domenni tekshiradi).
+
+### 5. Tekshirish
+
+```bash
+curl -s https://samarqandyoshlari.uz/api/health        # {"status":"ok","db":"ok",...}
+cd /opt/nnp/parranda_backend_git && docker compose ps
+cd /opt/nnp/parranda_bot_git && docker compose logs --tail=30
+```
+
+Brauzerda `https://samarqandyoshlari.uz`; Telegram'da botga `/start` — «Platforma» tugmasi bot ishga
+tushganda yangi domenga o'zi o'tadi.
+
+Bot tokeni ikki serverda bir vaqtda ishlamasin: eski serverdagi bot to'xtatilgan bo'lishi shart.
+
+---
+
+## B. Bazasiz, noldan o'rnatish
+
+2-qadamdagi kabi kodni oling, keyin:
+
+```bash
+cd /opt/nnp/parranda_backend_git
 cp .env.docker.example .env
 nano .env        # SSL_EMAIL, POSTGRES_PASSWORD, SECRET_KEY, BOT_TOKEN, BOT_API_TOKEN
-chmod +x init-ssl.sh
-docker compose build
-./init-ssl.sh    # faqat BIRINCHI marta: Let's Encrypt sertifikati
-docker compose up -d
+docker compose build && ./init-ssl.sh && docker compose up -d
 docker compose exec backend python manage.py createsuperuser
+
+cd /opt/nnp/parranda_bot_git
+cp .env.dist .env
+nano .env        # BOT_TOKEN, ADMINS, BOT_API_TOKEN (backend .env dagi bilan BIR XIL), WEBAPP_URL=https://samarqandyoshlari.uz
 ```
+
+So'ng 4-qadamdagi frontend va bot buyruqlari.
 
 Tasodifiy qiymat yaratish: `python3 -c "import secrets; print(secrets.token_urlsafe(50))"`
 
-## 4. Frontend
+---
+
+## Yangilash (kod o'zgarganda)
 
 ```bash
-cd /opt/nnp/parranda_next
-docker compose build
-docker compose up -d
-```
-
-## 5. Bot
-
-```bash
-cd /opt/nnp/parranda_bot
-cp .env.dist .env
-nano .env        # BOT_TOKEN, ADMINS, BOT_API_TOKEN (backend .env dagi bilan BIR XIL), WEBAPP_URL=https://imkon-plus.uz
-docker compose build
-docker compose up -d
-```
-
-## 6. Tekshirish
-
-```bash
-curl -s https://imkon-plus.uz/api/health        # {"status":"ok","db":"ok",...}
-cd /opt/nnp/parranda_backend && docker compose ps
-docker compose logs -f --tail=50 backend
-cd /opt/nnp/parranda_bot && docker compose logs -f --tail=50
-```
-
-Brauzerda: `https://imkon-plus.uz` (Web App), `https://imkon-plus.uz/admin/` (Django admin),
-`https://imkon-plus.uz/api/docs` (API hujjati). Telegram'da botga `/start`.
-
-## 7. Yangilash (kod o'zgarganda)
-
-```bash
-cd /opt/nnp/parranda_backend && docker compose build && docker compose up -d
-cd /opt/nnp/parranda_next    && docker compose build && docker compose up -d
-cd /opt/nnp/parranda_bot     && docker compose build && docker compose up -d
+cd /opt/nnp/parranda_backend_git && git pull && docker compose build && docker compose up -d
+cd /opt/nnp/parranda_next_git    && git pull && docker compose build && docker compose up -d
+cd /opt/nnp/parranda_bot_git     && git pull && docker compose build && docker compose up -d
 ```
 
 Migratsiya va statika backend konteyneri ishga tushganda o'zi bajariladi. Bazaga tegilmaydi.
 
-## 8. NNP ni o'chirib, imkon'ni qaytarish
+## To'xtatish / butunlay o'chirish
+
+To'xtatish (ma'lumot qoladi, `up -d` bilan qaytadi):
 
 ```bash
-cd /opt/nnp/parranda_bot     && docker compose down
-cd /opt/nnp/parranda_next    && docker compose down
-cd /opt/nnp/parranda_backend && docker compose down
-# keyin imkon: avval backend, keyin frontend, keyin bot
-cd <imkon backend papkasi> && docker compose up -d
-cd <imkon_next papkasi>    && docker compose up -d
-cd <imkon_bot papkasi>     && docker compose up -d
+cd /opt/nnp/parranda_bot_git     && docker compose down
+cd /opt/nnp/parranda_next_git    && docker compose down
+cd /opt/nnp/parranda_backend_git && docker compose down
 ```
 
-NNP ma'lumotlarini butunlay o'chirish (qaytarib bo'lmaydi!): `cd /opt/nnp/parranda_backend && docker compose down -v`.
+**Butunlay o'chirish — qaytarib bo'lmaydi** (baza, rasmlar, SSL, image'lar, kod):
+
+```bash
+cd /opt/nnp/parranda_bot_git     && docker compose down --rmi local
+cd /opt/nnp/parranda_next_git    && docker compose down --rmi local
+cd /opt/nnp/parranda_backend_git && docker compose down -v --rmi local
+rm -rf /opt/nnp
+```
 
 ## Avtomatik ishlar (qo'lda hech narsa shart emas)
 
@@ -125,13 +144,13 @@ NNP ma'lumotlarini butunlay o'chirish (qaytarib bo'lmaydi!): `cd /opt/nnp/parran
 | SSL yangilash | `certbot` | har 12 soatda tekshiradi |
 | nginx sertifikatni qayta o'qish | `nginx` | har 6 soatda |
 | Bazaning zaxira nusxasi (`pg_dump`, 14 kun) | `db-backup` → `backups` volume | kuniga bir marta |
-| Emlash eslatmalari | `scheduler` (+ bot) | har 15 daqiqada, kuniga bir marta yuboradi |
+| Eslatmalar (muddat, tashrif, parvarish) | `scheduler` (+ bot) | har 15 daqiqada |
 | Bog'lanmagan fayllar, eski tokenlar | `scheduler` | kuniga bir marta |
 
 Zaxira nusxadan tiklash:
 
 ```bash
-cd /opt/nnp/parranda_backend
+cd /opt/nnp/parranda_backend_git
 docker compose exec db-backup ls /backups
 docker compose exec -T db-backup sh -c 'gunzip -c /backups/<FAYL>.sql.gz | psql'
 ```
