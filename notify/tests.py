@@ -97,3 +97,48 @@ class HealthTests(NNPTestCase):
         r = APIClient().get("/api/health", HTTP_AUTHORIZATION="Bearer garbage")
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["db"], "ok")
+
+
+class BroadcastTests(NNPTestCase):
+    """manage.py broadcast: one queued message per linked, active, not deleted user, without a button."""
+
+    def test_maintenance_goes_to_linked_users_only(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        from django.utils import timezone
+
+        linked = self.users[Role.INSPECTOR]
+        linked.telegram_id = 1001
+        linked.save(update_fields=["telegram_id"])
+        blocked = self.users[Role.VET]
+        blocked.telegram_id, blocked.is_active = 1002, False
+        blocked.save(update_fields=["telegram_id", "is_active"])
+        deleted = self.users[Role.HR]
+        deleted.telegram_id, deleted.deleted_at = 1003, timezone.now()
+        deleted.save(update_fields=["telegram_id", "deleted_at"])
+
+        out = StringIO()
+        call_command("broadcast", "maintenance", "--dry-run", stdout=out)
+        self.assertFalse(Notification.objects.exists())
+        self.assertIn(linked.username, out.getvalue())
+
+        call_command("broadcast", "maintenance", stdout=StringIO())
+        rows = list(Notification.objects.all())
+        self.assertEqual([r.user_id for r in rows], [linked.pk])
+        self.assertEqual(rows[0].button_path, "")
+        self.assertIn("ming bor uzr", rows[0].text)
+        self.assertTrue(rows[0].event_key.startswith("broadcast:maintenance:"))
+
+        # the bot picks it up like any other notification
+        r = bot().get("/api/bot/notifications/pending")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(rows[0].pk, [n["id"] for n in r.json()])
+
+        call_command("broadcast", "--text", "Salom", stdout=StringIO())
+        self.assertEqual(Notification.objects.filter(text="Salom").count(), 1)
+        with self.assertRaises(CommandError):
+            call_command("broadcast", stdout=StringIO())
+        with self.assertRaises(CommandError):
+            call_command("broadcast", "restored", "--text", "x", stdout=StringIO())
